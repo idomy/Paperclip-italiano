@@ -1,0 +1,282 @@
+import { useState } from "react";
+import type { ToolCatalogEntry, ToolConnection } from "@paperclipai/shared";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import type { AppDetailSectionProps } from "./types";
+import { googleSheetsConfigWithAllowlist, parseGoogleSheetIds } from "../google-sheets";
+
+export function SetupPanel({
+  connection,
+  galleryEntry,
+  onToggleApp,
+  appToggleDisabled,
+  onUpdateConfig,
+  configUpdateDisabled,
+  onStartOAuth,
+  oauthStartDisabled,
+}: Pick<
+  AppDetailSectionProps,
+  "connection" | "galleryEntry"
+> & {
+  onToggleApp: () => void;
+  appToggleDisabled: boolean;
+  onUpdateConfig: (config: Record<string, unknown>) => void;
+  configUpdateDisabled: boolean;
+  onStartOAuth: () => void;
+  oauthStartDisabled: boolean;
+}) {
+  const description = galleryEntry?.description ?? galleryEntry?.tagline ?? null;
+  const oauth = connection.config?.oauth;
+  const hasOAuthSignIn = Boolean(oauth && typeof oauth === "object" && !Array.isArray(oauth));
+  const isSmokeLabFixture = connection.config?.smokeLabFixture === "oauth-http";
+  return (
+    <div className="space-y-6">
+      {description && (
+        <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p>
+      )}
+      {galleryEntry?.key === "google-sheets" && (
+        <GoogleSheetsAllowlistSection
+          connection={connection}
+          disabled={configUpdateDisabled}
+          onUpdateConfig={onUpdateConfig}
+        />
+      )}
+      {hasOAuthSignIn && (
+        <OAuthConnectionSection
+          connected={Boolean((oauth as Record<string, unknown>).connectedAt)}
+          isSmokeLabFixture={isSmokeLabFixture}
+          disabled={oauthStartDisabled}
+          onStart={onStartOAuth}
+        />
+      )}
+      <AppLifecycleSection connection={connection} disabled={appToggleDisabled} onToggle={onToggleApp} />
+    </div>
+  );
+}
+
+function OAuthConnectionSection({
+  connected,
+  isSmokeLabFixture,
+  disabled,
+  onStart,
+}: {
+  connected: boolean;
+  isSmokeLabFixture: boolean;
+  disabled: boolean;
+  onStart: () => void;
+}) {
+  const providerName = isSmokeLabFixture ? "Smoke OAuth" : "OAuth";
+  return (
+    <section className="rounded-xl border border-border bg-card px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-sm font-bold text-foreground">
+            {connected ? `Collegato con ${providerName}` : `Collega con ${providerName}`}
+          </h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {connected
+              ? "Accedi di nuovo per sostituire la sessione OAuth di questa connessione."
+              : "Apri la pagina di consenso del provider per completare il collegamento di questa app."}
+          </p>
+        </div>
+        <Button type="button" disabled={disabled} onClick={onStart}>
+          {connected ? "Riconnetti" : `Collega con ${providerName}`}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function currentSpreadsheetIds(connection: ToolConnection): string[] {
+  const raw = connection.config?.allowedSpreadsheetIds;
+  return Array.isArray(raw) ? raw.map((value) => String(value).trim()).filter(Boolean) : [];
+}
+
+function googleSheetsUrlForId(id: string): string {
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit`;
+}
+
+function GoogleSheetsAllowlistSection({
+  connection,
+  disabled,
+  onUpdateConfig,
+}: {
+  connection: ToolConnection;
+  disabled: boolean;
+  onUpdateConfig: (config: Record<string, unknown>) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const ids = currentSpreadsheetIds(connection);
+  const saveIds = (nextIds: string[]) =>
+    onUpdateConfig(googleSheetsConfigWithAllowlist(connection.config, nextIds));
+
+  return (
+    <section className="rounded-xl border border-border bg-card px-5 py-4">
+      <div>
+        <h2 className="text-sm font-bold text-foreground">Fogli utilizzabili dagli agenti</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          Gli agenti possono usare solo i fogli elencati qui.
+        </p>
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {ids.length === 0 ? (
+          <div className="text-sm text-muted-foreground">Nessun foglio collegato.</div>
+        ) : (
+          ids.map((id) => {
+            const sheetUrl = googleSheetsUrlForId(id);
+            return (
+              <div key={id} className="flex items-center gap-3 border-t border-border py-2 first:border-t-0">
+                <a
+                  href={sheetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-w-0 flex-1 text-sm font-medium text-foreground underline-offset-2 hover:underline"
+                >
+                  <span className="block truncate">Apri il foglio</span>
+                  <span className="block truncate font-mono text-xs font-normal text-muted-foreground">
+                    {sheetUrl}
+                  </span>
+                  <span className="block truncate font-mono text-(length:--text-micro) font-normal text-muted-foreground/80">
+                    ID: {id}
+                  </span>
+                </a>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled || ids.length <= 1}
+                  title={ids.length <= 1 ? "Aggiungi un altro foglio prima di rimuovere questo." : undefined}
+                  onClick={() => saveIds(ids.filter((current) => current !== id))}
+                >
+                  Rimuovi
+                </Button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <Input
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setError(null);
+          }}
+          placeholder="https://docs.google.com/spreadsheets/d/..."
+          className="h-10"
+        />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => {
+            const parsed = parseGoogleSheetIds(draft);
+            if (parsed.ids.length === 0) {
+              setError("Paste a Google Sheets link.");
+              return;
+            }
+            if (parsed.invalidCount > 0) {
+              setError("That doesn't look like a Google Sheets link.");
+              return;
+            }
+            saveIds(Array.from(new Set([...ids, ...parsed.ids])));
+            setDraft("");
+          }}
+        >
+          Aggiungi foglio
+        </Button>
+      </div>
+      {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
+    </section>
+  );
+}
+
+export function AppLifecycleSection({
+  connection,
+  disabled,
+  onToggle,
+}: {
+  connection: ToolConnection;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const enabled = connection.enabled !== false && connection.status !== "disabled";
+  return (
+    <section className="rounded-xl border border-border bg-card px-5 py-4">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h2 className="text-sm font-bold text-foreground">
+            {enabled ? "Gli agenti possono usare questa app" : "Questa app è in pausa"}
+          </h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {enabled
+              ? "Mettila in pausa per impedire a ogni agente di usarne le azioni."
+              : "Riprendila quando gli agenti dovranno poter usare di nuovo le sue azioni."}
+          </p>
+        </div>
+        <ToggleSwitch
+          aria-label={enabled ? "Metti in pausa questa app" : "Riprendi questa app"}
+          checked={enabled}
+          disabled={disabled}
+          onCheckedChange={onToggle}
+          size="lg"
+        />
+      </div>
+    </section>
+  );
+}
+
+export function QuarantinePill({
+  count,
+  entries,
+  disabled,
+  onTurnOn,
+}: {
+  count: number;
+  entries: ToolCatalogEntry[];
+  disabled: boolean;
+  onTurnOn: (ids: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-xl border border-amber-500/40 bg-amber-500/[0.08] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-amber-800 dark:text-amber-200">
+          {count} new {count === 1 ? "azione" : "azioni"} da rivedere
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setOpen((v) => !v)}>
+            {open ? "Nascondi" : "Revisione"}
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={() => onTurnOn(entries.map((e) => e.id))}>
+            Attiva tutto
+          </Button>
+        </div>
+      </div>
+      <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+        Questa app ha aggiunto azioni dopo la tua configurazione. Restano disattivate finché non le abiliti.
+      </p>
+      {open && (
+        <div className="mt-3 divide-y divide-amber-500/25 rounded-lg border border-amber-500/40 bg-background">
+          {entries.map((entry) => (
+            <div key={entry.id} className="flex items-center gap-3 px-4 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">{entry.title ?? entry.toolName}</div>
+                {entry.description && (
+                  <div className="truncate text-xs text-muted-foreground">{entry.description}</div>
+                )}
+              </div>
+              <Button size="sm" variant="outline" disabled={disabled} onClick={() => onTurnOn([entry.id])}>
+                Attiva
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
